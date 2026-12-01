@@ -5,7 +5,6 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Feather,
   Compass,
   BookOpen,
   PenTool,
@@ -78,7 +77,7 @@ export function Navigation({ onCollapseChange }: NavigationProps) {
         {/* Toggle Collapse Button (Desktop Only) */}
         <button
           onClick={toggleCollapse}
-          className="hidden lg:flex absolute -right-3.5 top-8 z-50 p-1.5 rounded-full bg-[#FAFAFA] border border-[#EAE8E4] text-[#665E56] hover:text-[#2C2723] hover:bg-[#F3F1ED] shadow-sm active:scale-95 transition-transform focus:outline-none"
+          className="hidden lg:flex absolute -right-3.5 top-9 z-50 p-1.5 rounded-full bg-[#FAFAFA] border border-[#EAE8E4] text-[#665E56] hover:text-[#2C2723] hover:bg-[#F3F1ED] shadow-sm active:scale-95 transition-transform focus:outline-none"
           aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
         >
           {isCollapsed ? (
@@ -88,18 +87,38 @@ export function Navigation({ onCollapseChange }: NavigationProps) {
           )}
         </button>
 
-        <div className="flex flex-col gap-6 pt-12 lg:pt-0 overflow-hidden">
+        <div className="flex flex-col gap-6 pt-3 lg:pt-1 overflow-hidden">
           {/* Logo / Brand */}
-          <div className={`pt-2 ${isCollapsed ? "lg:flex lg:justify-center" : "px-2"}`}>
-            <Link href="/" className="inline-flex items-center gap-3 group focus:outline-none">
-              <div className="p-2.5 rounded-2xl bg-[#F3F0EA] border border-[#E8E4DC] text-[#4A423A] shrink-0 group-hover:bg-[#EAE5DC] transition-colors">
-                <Feather className="w-5 h-5 stroke-[1.5]" />
+          <div className={`${isCollapsed ? "lg:flex lg:justify-center" : "px-1"}`}>
+            <Link
+              href="/"
+              className="inline-flex items-center gap-3.5 group focus:outline-none"
+            >
+              {/* Responsive Logo Frame: 46px when collapsed (fits 48px inner width), 52px when expanded */}
+              <div
+                className={`rounded-2xl bg-[#F5F2EB] border border-[#E2DBD0] shadow-sm flex items-center justify-center shrink-0 overflow-hidden group-hover:border-[#CFC5B6] group-hover:shadow transition-all duration-200 ${
+                  isCollapsed
+                    ? "w-[52px] h-[52px] lg:w-[46px] lg:h-[46px]"
+                    : "w-[52px] h-[52px]"
+                }`}
+              >
+                <img
+                  src="/logo.png"
+                  alt="Poetry Stream Logo"
+                  className="w-full h-full object-contain p-1 transition-transform duration-300 group-hover:scale-105"
+                />
               </div>
-              <div className={`flex flex-col text-left overflow-hidden whitespace-nowrap transition-opacity duration-200 ${isCollapsed ? "lg:hidden" : "block"}`}>
-                <span className="font-serif text-xl tracking-tight text-[#2C2723] font-medium italic">
+
+              {/* Brand Name & Subtitle */}
+              <div
+                className={`flex flex-col text-left overflow-hidden whitespace-nowrap transition-all duration-200 ${
+                  isCollapsed ? "lg:hidden" : "block"
+                }`}
+              >
+                <span className="font-serif text-[22px] leading-tight tracking-tight text-[#2C2723] font-medium italic group-hover:text-[#1A1715] transition-colors">
                   Poetry Stream
                 </span>
-                <span className="text-[10px] font-mono tracking-widest uppercase text-[#8C827A]">
+                <span className="text-[10px] font-mono tracking-[0.18em] uppercase text-[#8C827A] mt-0.5">
                   Anthology No. 01
                 </span>
               </div>
@@ -176,14 +195,28 @@ export function Navigation({ onCollapseChange }: NavigationProps) {
           isCollapsed ? "lg:pl-24" : "lg:pl-80"
         }`}
       >
-        <div className="flex items-center gap-3 flex-1 max-w-sm sm:max-w-md">
+        <div className="flex items-center gap-2.5 sm:gap-3 flex-1 max-w-md sm:max-w-lg">
           <button
             onClick={() => setIsOpen(!isOpen)}
-            className="lg:hidden p-2 rounded-xl bg-[#FAFAFA] border border-[#EAE8E4] shadow-sm text-[#38332E] active:scale-95 transition-transform"
+            className="lg:hidden p-2 rounded-xl bg-[#FAFAFA] border border-[#EAE8E4] shadow-sm text-[#38332E] active:scale-95 transition-transform shrink-0"
             aria-label="Toggle Menu"
           >
             {isOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
+
+          {/* Compact Brand for Mobile Header */}
+          <Link href="/" className="lg:hidden inline-flex items-center gap-2.5 shrink-0 pr-1">
+            <div className="w-9 h-9 rounded-xl bg-[#F5F2EB] border border-[#E2DBD0] overflow-hidden flex items-center justify-center shrink-0">
+              <img
+                src="/logo.png"
+                alt="Poetry Stream Logo"
+                className="w-full h-full object-contain p-0.5"
+              />
+            </div>
+            <span className="hidden sm:inline font-serif text-lg italic font-medium text-[#2C2723]">
+              Poetry Stream
+            </span>
+          </Link>
 
           <SearchBar className="flex-1" />
         </div>
