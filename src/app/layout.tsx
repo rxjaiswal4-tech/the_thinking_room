@@ -22,6 +22,7 @@ export const metadata: Metadata = {
   title: 'Stanza — Where words find room to breathe',
   description: 'A quiet digital sanctuary for contemporary poetry and verse preservation.',
   keywords: [
+    'poetry stream',
     'poetry',
     'contemporary poetry',
     'verse preservation',
@@ -53,6 +54,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${lora.variable} ${inter.variable}`}>
     <meta name="google-site-verification" content="UJyk7_PKgXKoi3Cy9nM80k_LnGxrResPwAdnzYoUgBQ" />
+    <meta name="msvalidate.01" content="C9FC6BFA3D7B01739E21B6C617672685" />
       <body className="bg-[#FAF7F2] text-[#2C2A29] font-sans antialiased selection:bg-[#E8E2D9] selection:text-[#1A1918] min-h-screen flex flex-col relative overflow-x-hidden overflow-y-auto">
         
         {/* SVG Paper Texture Filter Overlay */}
