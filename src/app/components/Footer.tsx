@@ -171,6 +171,7 @@ export function Footer() {
             <ul className="space-y-2.5 text-[#5A5654]">
               <li><Link href="/" className="hover:text-[#2C2A29] transition-colors py-1 inline-block">About Stanza</Link></li>
               <li><Link href="/feed" className="hover:text-[#2C2A29] transition-colors py-1 inline-block">Live Stream</Link></li>
+              <li><a href="/sitemap.xml" className="hover:text-[#2C2A29] transition-colors py-1 inline-block">Sitemap</a></li>
               <li><a href="mailto:contact@stanza.verse" className="hover:text-[#2C2A29] transition-colors py-1 inline-block">Contact Editorial</a></li>
             </ul>
           </div>

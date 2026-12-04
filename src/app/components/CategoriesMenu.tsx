@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { motion } from "framer-motion";
 import { Sparkles, FolderOpen, BookOpen, Layers, Globe } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 
@@ -21,6 +22,18 @@ const LANGUAGES: { value: string; label: string }[] = [
   { value: "nepali", label: "Nepali" },
   { value: "urdu", label: "Urdu" },
 ];
+
+function formatCategoryLabel(raw: string): string {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .map((word) =>
+      word.length > 0
+        ? word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()
+        : ""
+    )
+    .join(" ");
+}
 
 interface CategoriesMenuProps {
   selectedCategory?: string | null;
@@ -64,9 +77,7 @@ export default function CategoriesMenu({
             const categoryMap: Record<string, number> = {};
             fallback.forEach((item) => {
               const raw = item.category?.trim();
-              const key = raw
-                ? raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase()
-                : "General";
+              const key = raw ? formatCategoryLabel(raw) : "General";
               categoryMap[key] = (categoryMap[key] || 0) + 1;
             });
             setCategories(
@@ -74,7 +85,6 @@ export default function CategoriesMenu({
                 .map((name) => ({ name, count: categoryMap[name] }))
                 .sort((a, b) => b.count - a.count)
             );
-            // Show all 4 languages with 0 count when column missing
             setLanguages(LANGUAGES.map((l) => ({ ...l, count: 0 })));
           }
         } else if (data) {
@@ -87,9 +97,7 @@ export default function CategoriesMenu({
             // Categories
             const rawCategory = item.category?.trim();
             if (rawCategory) {
-              const formattedName =
-                rawCategory.charAt(0).toUpperCase() +
-                rawCategory.slice(1).toLowerCase();
+              const formattedName = formatCategoryLabel(rawCategory);
               categoryMap[formattedName] =
                 (categoryMap[formattedName] || 0) + 1;
             } else {
@@ -163,12 +171,15 @@ export default function CategoriesMenu({
           <div className="space-y-3">
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
               {/* "All Works" Card */}
-              <button
+              <motion.button
+                type="button"
+                whileHover={{ y: -2 }}
+                whileTap={{ scale: 0.98 }}
+                transition={{ duration: 0.2 }}
                 onClick={() => {
-                  onSelectCategory && onSelectCategory(null);
-                  onSelectLanguage && onSelectLanguage(null);
+                  onSelectCategory?.(null);
                 }}
-                className={`p-5 rounded-2xl border text-left transition-all flex flex-col justify-between gap-3 group ${
+                className={`p-5 rounded-2xl border text-left transition-all flex flex-col justify-between gap-3 group cursor-pointer ${
                   selectedCategory === null && selectedLanguage === null
                     ? "bg-[#2C2A29] text-[#FAF8F5] border-[#2C2A29] shadow-md"
                     : "bg-[#FAFAFA] border-[#EAE8E4] text-[#2C2723] hover:border-[#DCD7CE] hover:shadow-sm"
@@ -176,14 +187,14 @@ export default function CategoriesMenu({
               >
                 <div className="flex items-center justify-between">
                   <Layers
-                    className={`w-5 h-5 ${
+                    className={`w-5 h-5 transition-colors ${
                       selectedCategory === null && selectedLanguage === null
                         ? "text-[#E8E2D9]"
                         : "text-[#8C827A] group-hover:text-[#8C3A32]"
                     }`}
                   />
                   <span
-                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full transition-colors ${
                       selectedCategory === null && selectedLanguage === null
                         ? "bg-[#3D3732] text-[#E8E2D9]"
                         : "bg-[#F3EFEA] text-[#7C7775]"
@@ -206,7 +217,7 @@ export default function CategoriesMenu({
                     Entire collection
                   </p>
                 </div>
-              </button>
+              </motion.button>
 
               {/* Dynamic Supabase Categories */}
               {categories.map((cat) => {
@@ -215,13 +226,16 @@ export default function CategoriesMenu({
                   selectedLanguage === null;
 
                 return (
-                  <button
+                  <motion.button
                     key={cat.name}
+                    type="button"
+                    whileHover={{ y: -2 }}
+                    whileTap={{ scale: 0.98 }}
+                    transition={{ duration: 0.2 }}
                     onClick={() => {
-                      // Fire only onSelectCategory — page handler clears selectedLanguage
-                      onSelectCategory && onSelectCategory(cat.name);
+                      onSelectCategory?.(cat.name);
                     }}
-                    className={`p-5 rounded-2xl border text-left transition-all flex flex-col justify-between gap-3 group ${
+                    className={`p-5 rounded-2xl border text-left transition-all flex flex-col justify-between gap-3 group cursor-pointer ${
                       isSelected
                         ? "bg-[#2C2A29] text-[#FAF8F5] border-[#2C2A29] shadow-md"
                         : "bg-[#FAFAFA] border-[#EAE8E4] text-[#2C2723] hover:border-[#DCD7CE] hover:shadow-sm"
@@ -229,14 +243,14 @@ export default function CategoriesMenu({
                   >
                     <div className="flex items-center justify-between">
                       <BookOpen
-                        className={`w-5 h-5 ${
+                        className={`w-5 h-5 transition-colors ${
                           isSelected
                             ? "text-[#E8E2D9]"
                             : "text-[#8C827A] group-hover:text-[#8C3A32]"
                         }`}
                       />
                       <span
-                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full transition-colors ${
                           isSelected
                             ? "bg-[#3D3732] text-[#E8E2D9]"
                             : "bg-[#F3EFEA] text-[#7C7775]"
@@ -258,7 +272,7 @@ export default function CategoriesMenu({
                         Browse {cat.name.toLowerCase()}
                       </p>
                     </div>
-                  </button>
+                  </motion.button>
                 );
               })}
             </div>
@@ -288,13 +302,16 @@ export default function CategoriesMenu({
                   selectedLanguage === lang.value && selectedCategory === null;
 
                 return (
-                  <button
+                  <motion.button
                     key={lang.value}
+                    type="button"
+                    whileHover={{ y: -2 }}
+                    whileTap={{ scale: 0.98 }}
+                    transition={{ duration: 0.2 }}
                     onClick={() => {
-                      // Fire only onSelectLanguage — page handler clears selectedCategory
-                      onSelectLanguage && onSelectLanguage(lang.value);
+                      onSelectLanguage?.(lang.value);
                     }}
-                    className={`p-5 rounded-2xl border text-left transition-all flex flex-col justify-between gap-3 group ${
+                    className={`p-5 rounded-2xl border text-left transition-all flex flex-col justify-between gap-3 group cursor-pointer ${
                       isSelected
                         ? "bg-[#2C2A29] text-[#FAF8F5] border-[#2C2A29] shadow-md"
                         : "bg-[#FAFAFA] border-[#EAE8E4] text-[#2C2723] hover:border-[#DCD7CE] hover:shadow-sm"
@@ -302,14 +319,14 @@ export default function CategoriesMenu({
                   >
                     <div className="flex items-center justify-between">
                       <Globe
-                        className={`w-5 h-5 ${
+                        className={`w-5 h-5 transition-colors ${
                           isSelected
                             ? "text-[#E8E2D9]"
                             : "text-[#8C827A] group-hover:text-[#8C3A32]"
                         }`}
                       />
                       <span
-                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full ${
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full transition-colors ${
                           isSelected
                             ? "bg-[#3D3732] text-[#E8E2D9]"
                             : "bg-[#F3EFEA] text-[#7C7775]"
@@ -331,7 +348,7 @@ export default function CategoriesMenu({
                         Browse {lang.label.toLowerCase()} works
                       </p>
                     </div>
-                  </button>
+                  </motion.button>
                 );
               })}
             </div>
