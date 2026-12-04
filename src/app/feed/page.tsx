@@ -1,10 +1,31 @@
 "use client";
 
-import React, { useEffect, useState, Suspense } from "react";
+import React, {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useRef,
+  useMemo,
+  useCallback,
+  Suspense,
+} from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { Share2, Clock, User, Search, X, Check } from "lucide-react";
+import { motion } from "framer-motion";
+import {
+  Share2,
+  Clock,
+  User,
+  Search,
+  X,
+  Check,
+  Heart,
+} from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { HighlightText } from "../components/HighlightsText";
+
+/* -------------------------------------------------------------------------- */
+/*                                    Types                                   */
+/* -------------------------------------------------------------------------- */
 
 interface Poem {
   id: string;
@@ -14,18 +35,55 @@ interface Poem {
   category: string;
   language?: string;
   tags?: string[];
+  likes?: number;
+  shares?: number;
+  comments?: number;
   created_at: string;
   updated_at?: string;
 }
+
+interface LocalEngagement {
+  likedIds: string[];
+  sharedIds: string[];
+  readIds: string[];
+  likeDeltas: Record<string, number>;
+  shareDeltas: Record<string, number>;
+  readCounts: Record<string, number>;
+}
+
+interface RankedPoem extends Poem {
+  effectiveLikes: number;
+  effectiveShares: number;
+  effectiveReads: number;
+}
+
+interface SubmissionTagRow {
+  submission_id?: string;
+  tag?: { name?: string | null; slug?: string | null } | null;
+}
+
+const ENGAGEMENT_STORAGE_KEY = "stanza_feed_engagement_v1";
+
+const DEFAULT_ENGAGEMENT: LocalEngagement = {
+  likedIds: [],
+  sharedIds: [],
+  readIds: [],
+  likeDeltas: {},
+  shareDeltas: {},
+  readCounts: {},
+};
 
 const fallbackPoems: Poem[] = [
   {
     id: "1",
     category: "Philosophy",
+    language: "english",
     title: "The Importance of Critical Thinking",
     body: "Critical thinking is the intellect's compass through uncertainty. It demands that we scrutinize assumptions, measure evidence without bias, and embrace truth over comfort.",
     author: "John Doe",
     tags: ["Philosophy", "Life", "Wisdom"],
+    likes: 0,
+    shares: 0,
     created_at: "2026-08-05T00:00:00Z",
     updated_at: "2026-08-06T00:00:00Z",
   },
@@ -43,23 +101,172 @@ const categoryTagsFallback: Record<string, string[]> = {
 };
 
 /* -------------------------------------------------------------------------- */
-/*                          Background Art & Decor                             */
+/*                            Engagement Persistence                          */
+/* -------------------------------------------------------------------------- */
+
+function readLocalEngagement(): LocalEngagement {
+  if (typeof window === "undefined") return DEFAULT_ENGAGEMENT;
+  try {
+    const raw = window.localStorage.getItem(ENGAGEMENT_STORAGE_KEY);
+    if (!raw) return DEFAULT_ENGAGEMENT;
+    const parsed = JSON.parse(raw) as Partial<LocalEngagement>;
+    return {
+      likedIds: Array.isArray(parsed.likedIds) ? parsed.likedIds : [],
+      sharedIds: Array.isArray(parsed.sharedIds) ? parsed.sharedIds : [],
+      readIds: Array.isArray(parsed.readIds) ? parsed.readIds : [],
+      likeDeltas:
+        parsed.likeDeltas && typeof parsed.likeDeltas === "object"
+          ? parsed.likeDeltas
+          : {},
+      shareDeltas:
+        parsed.shareDeltas && typeof parsed.shareDeltas === "object"
+          ? parsed.shareDeltas
+          : {},
+      readCounts:
+        parsed.readCounts && typeof parsed.readCounts === "object"
+          ? parsed.readCounts
+          : {},
+    };
+  } catch {
+    return DEFAULT_ENGAGEMENT;
+  }
+}
+
+function writeLocalEngagement(next: LocalEngagement): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ENGAGEMENT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                        Internal Fair Feed Algorithm                        */
+/* -------------------------------------------------------------------------- */
+
+function rankPoemsInternally(
+  poems: Poem[],
+  engagement: LocalEngagement
+): RankedPoem[] {
+  if (poems.length === 0) return [];
+
+  const nowMs = Date.now();
+  const dayMs = 1000 * 60 * 60 * 24;
+
+  const enriched = poems.map((p) => {
+    const dbLikes = typeof p.likes === "number" ? p.likes : 0;
+    const dbShares = typeof p.shares === "number" ? p.shares : 0;
+    const dbComments = typeof p.comments === "number" ? p.comments : 0;
+
+    const effectiveLikes = Math.max(
+      0,
+      dbLikes + (engagement.likeDeltas[p.id] || 0)
+    );
+    const effectiveShares = Math.max(
+      0,
+      dbShares + (engagement.shareDeltas[p.id] || 0)
+    );
+    const effectiveReads = engagement.readCounts[p.id] || 0;
+
+    const interactionScore =
+      effectiveShares * 5 +
+      effectiveLikes * 3 +
+      dbComments * 2 +
+      effectiveReads * 1.5;
+
+    const createdMs = p.created_at ? new Date(p.created_at).getTime() : nowMs;
+    const ageDays = Math.max(0, (nowMs - createdMs) / dayMs);
+
+    return {
+      ...p,
+      effectiveLikes,
+      effectiveShares,
+      effectiveReads,
+      interactionScore,
+      createdMs,
+      ageDays,
+    };
+  });
+
+  const byNewest = [...enriched].sort((a, b) => b.createdMs - a.createdMs);
+  const latestItem = byNewest[0];
+
+  const engagedPool = enriched
+    .filter((item) => item.interactionScore > 0)
+    .sort((a, b) => {
+      const scoreA =
+        Math.log2(1 + a.interactionScore) / Math.pow(1 + a.ageDays / 14, 0.4);
+      const scoreB =
+        Math.log2(1 + b.interactionScore) / Math.pow(1 + b.ageDays / 14, 0.4);
+      if (Math.abs(scoreB - scoreA) > 0.001) return scoreB - scoreA;
+      return b.createdMs - a.createdMs;
+    });
+
+  const unengagedNewest = byNewest.filter((item) => item.interactionScore === 0);
+
+  const leadRecentCount = Math.min(3, unengagedNewest.length);
+  const discoveryQueue: typeof enriched = unengagedNewest.slice(
+    0,
+    leadRecentCount
+  );
+  let left = leadRecentCount;
+  let right = unengagedNewest.length - 1;
+  let pickRecent = false;
+
+  while (left <= right) {
+    if (pickRecent) {
+      discoveryQueue.push(unengagedNewest[left++]);
+    } else {
+      discoveryQueue.push(unengagedNewest[right--]);
+    }
+    pickRecent = !pickRecent;
+  }
+
+  const placed = new Set<string>();
+  const ordered: RankedPoem[] = [];
+
+  const pushUnique = (item: RankedPoem | undefined) => {
+    if (!item || placed.has(item.id)) return;
+    placed.add(item.id);
+    ordered.push(item);
+  };
+
+  if (latestItem && latestItem.ageDays <= 7) {
+    pushUnique(latestItem);
+  }
+
+  let eIdx = 0;
+  let dIdx = 0;
+
+  for (let k = 0; k < 2 && eIdx < engagedPool.length; k++) {
+    const candidate = engagedPool[eIdx++];
+    if (!placed.has(candidate.id)) pushUnique(candidate);
+  }
+
+  while (eIdx < engagedPool.length || dIdx < discoveryQueue.length) {
+    for (let k = 0; k < 2 && dIdx < discoveryQueue.length; k++) {
+      pushUnique(discoveryQueue[dIdx++]);
+    }
+    if (eIdx < engagedPool.length) {
+      pushUnique(engagedPool[eIdx++]);
+    }
+  }
+
+  return ordered;
+}
+
+/* -------------------------------------------------------------------------- */
+/*                          Background Art & Decor                            */
 /* -------------------------------------------------------------------------- */
 
 function BackgroundArt() {
   return (
     <div className="pointer-events-none fixed inset-0 overflow-hidden select-none z-0">
-      {/* 1. Intense Sun Core */}
-      <div className="absolute top-[22%] left-[8%] sm:left-[14%] w-[160px] sm:w-[240px] h-[160px] sm:h-[240px] bg-amber-100 rounded-full blur-2xl opacity-90 mix-blend-screen" />
+      <div className="absolute top-[20%] left-[10%] w-[220px] lg:w-[340px] h-[220px] lg:h-[340px] bg-amber-100 rounded-full blur-3xl opacity-80 mix-blend-screen" />
+      <div className="absolute top-[6%] left-[-2%] w-[340px] lg:w-[600px] h-[340px] lg:h-[600px] bg-amber-200/45 rounded-full blur-3xl mix-blend-soft-light" />
 
-      {/* 2. Soft Golden Atmospheric Ambiance */}
-      <div className="absolute top-[8%] left-[-2%] w-[320px] sm:w-[500px] h-[320px] sm:h-[500px] bg-amber-200/50 rounded-full blur-3xl mix-blend-soft-light" />
-
-      {/* 3. Rim Light Glow on Card Edge */}
-      <div className="absolute top-[18%] left-[28%] w-[180px] h-[300px] bg-amber-100/30 rounded-full blur-3xl" />
-
-      {/* Tree WebP Image */}
-      <div className="absolute bottom-0 left-0 w-[220px] sm:w-[380px] md:w-[480px] lg:w-[560px] h-auto opacity-[0.22] mix-blend-multiply transition-all">
+      <div className="absolute bottom-0 left-0 w-[220px] sm:w-[360px] lg:w-[480px] h-auto opacity-[0.2] mix-blend-multiply">
         <img
           src="/tree.webp"
           alt=""
@@ -68,9 +275,8 @@ function BackgroundArt() {
         />
       </div>
 
-      {/* Birds Silhouette Flying Accent */}
       <svg
-        className="absolute top-20 sm:top-14 left-[52%] sm:left-[42%] md:left-[46%] w-24 sm:w-32 md:w-40 h-auto text-[#2C2723] opacity-25 z-10 pointer-events-none transition-all"
+        className="absolute top-20 sm:top-14 left-[52%] sm:left-[44%] w-24 sm:w-32 md:w-36 h-auto text-[#2C2723] opacity-20 z-10 pointer-events-none"
         viewBox="0 0 200 120"
         fill="currentColor"
         aria-hidden="true"
@@ -84,6 +290,207 @@ function BackgroundArt() {
 }
 
 /* -------------------------------------------------------------------------- */
+/*                             Minimal Stream Card                            */
+/* -------------------------------------------------------------------------- */
+
+interface StreamCardProps {
+  poem: RankedPoem;
+  index: number;
+  isExpanded: boolean;
+  isLiked: boolean;
+  copiedId: string | null;
+  searchQuery: string;
+  onToggleExpand: (id: string, cardEl: HTMLElement | null) => void;
+  onLike: (poem: RankedPoem) => void;
+  onShare: (poem: RankedPoem) => void;
+  onTagClick: (tag: string) => void;
+  formatDate: (d?: string) => string;
+}
+
+function StreamCard({
+  poem,
+  index,
+  isExpanded,
+  isLiked,
+  copiedId,
+  searchQuery,
+  onToggleExpand,
+  onLike,
+  onShare,
+  onTagClick,
+  formatDate,
+}: StreamCardProps) {
+  const cardRef = useRef<HTMLElement | null>(null);
+  const bodyTextRef = useRef<HTMLParagraphElement | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+
+  const getCollapsedMaxHeight = () => {
+    if (typeof window === "undefined") return 210;
+    if (window.innerWidth >= 1024) return 290;
+    if (window.innerWidth >= 640) return 245;
+    return 210;
+  };
+
+  const measureOverflow = useCallback(() => {
+    const text = bodyTextRef.current;
+    if (!text) return;
+    const cap = getCollapsedMaxHeight();
+    setHasMore(text.scrollHeight > cap + 4 || poem.body.length > 380);
+  }, [poem.body]);
+
+  useLayoutEffect(() => {
+    measureOverflow();
+    if (typeof window === "undefined") return;
+    window.addEventListener("resize", measureOverflow);
+    return () => window.removeEventListener("resize", measureOverflow);
+  }, [measureOverflow]);
+
+  const collapsedHeight = getCollapsedMaxHeight();
+
+  return (
+    <motion.article
+      ref={cardRef}
+      initial={{ opacity: 0, y: 16 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: "some" }}
+      transition={{
+        duration: 0.42,
+        delay: Math.min(index * 0.025, 0.12),
+        ease: [0.22, 1, 0.36, 1],
+      }}
+      className="w-full max-w-2xl lg:max-w-3xl mx-auto px-5 py-7 sm:px-9 sm:py-9 lg:px-14 lg:py-11 rounded-[26px] lg:rounded-[30px] bg-[#FAF8F2]/92 backdrop-blur-sm border border-[#E8E3D9] hover:border-[#D9D1C4] shadow-[0_10px_32px_-22px_rgba(44,39,35,0.14)] transition-colors flex flex-col items-center text-center"
+    >
+      {/* Category & Title */}
+      <div className="space-y-1.5 sm:space-y-2 w-full">
+        <span className="text-xs sm:text-sm font-serif italic tracking-wide text-[#786F66] block">
+          {poem.category || "General"}
+        </span>
+
+        <h2 className="font-serif text-xl sm:text-2xl lg:text-[29px] font-medium text-[#2C2723] max-w-2xl mx-auto leading-snug">
+          <HighlightText text={poem.title} query={searchQuery} />
+        </h2>
+      </div>
+
+      {/* Verse Body */}
+      <div className="w-full max-w-2xl mt-5 sm:mt-6 flex flex-col items-center">
+        <div
+          className="w-full relative overflow-hidden transition-[max-height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+          style={{
+            maxHeight: isExpanded
+              ? `${(bodyTextRef.current?.scrollHeight ?? 2000) + 24}px`
+              : `${collapsedHeight}px`,
+          }}
+        >
+          <p
+            ref={bodyTextRef}
+            className="font-serif text-[15px] sm:text-[17px] lg:text-[18px] text-[#36312C] leading-[1.8] whitespace-pre-line italic text-center px-1"
+          >
+            <HighlightText text={poem.body} query={searchQuery} />
+          </p>
+
+          {!isExpanded && hasMore && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#FAF8F2] via-[#FAF8F2]/85 to-transparent"
+            />
+          )}
+        </div>
+
+        {hasMore && (
+          <button
+            type="button"
+            onClick={() => onToggleExpand(poem.id, cardRef.current)}
+            className="mt-3 px-3 py-1 rounded-full text-xs sm:text-sm font-serif italic text-[#8C3A32] hover:text-[#5C241E] hover:bg-[#F2ECE2]/70 underline underline-offset-4 transition-colors cursor-pointer"
+          >
+            {isExpanded ? "Read less" : "Read more"}
+          </button>
+        )}
+
+        {/* Tags */}
+        {poem.tags && poem.tags.length > 0 && (
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-4 mt-5 border-t border-[#ECE7DD]/80 w-full">
+            {(isExpanded ? poem.tags : poem.tags.slice(0, 4)).map((tag) => (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => onTagClick(tag)}
+                className="text-xs sm:text-sm font-sans font-medium text-[#8C3A32] hover:text-[#5C241E] hover:underline transition-colors cursor-pointer"
+              >
+                #{tag}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Footer: Author, Date, Like & Share */}
+      <div className="w-full flex flex-row items-center justify-between gap-3 pt-4 mt-5 border-t border-[#ECE7DD] text-xs text-[#786F66] font-serif">
+        <div className="flex flex-col items-start gap-0.5 text-left min-w-0">
+          <div className="flex items-center gap-1.5 text-[#2C2723] font-medium truncate max-w-full">
+            <User className="w-3.5 h-3.5 text-[#8C827A] shrink-0" />
+            <span className="truncate">
+              Author: {poem.author || "Anonymous"}
+            </span>
+          </div>
+          {poem.created_at && (
+            <div className="flex items-center gap-1.5 text-[#8C827A] text-[11px] font-mono">
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>Last Updated: {formatDate(poem.created_at)}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onLike(poem)}
+            aria-label={isLiked ? "Unlike poem" : "Like poem"}
+            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-full transition-colors border cursor-pointer ${
+              isLiked
+                ? "text-[#8C3A32] bg-[#8C3A32]/10 border-[#8C3A32]/25"
+                : "text-[#665E56] hover:bg-[#F2EFE8] border-transparent hover:border-[#E4DFD5]"
+            }`}
+          >
+            <Heart
+              className={`w-3.5 h-3.5 transition-transform active:scale-90 ${
+                isLiked ? "fill-[#8C3A32] text-[#8C3A32]" : ""
+              }`}
+            />
+            {poem.effectiveLikes > 0 && (
+              <span className="text-[11px] font-mono">
+                {poem.effectiveLikes}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onShare(poem)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-[#F2EFE8] text-[#665E56] transition-colors border border-transparent hover:border-[#E4DFD5] shrink-0 cursor-pointer"
+          >
+            {copiedId === poem.id ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-700" />
+                <span className="text-xs font-serif text-emerald-700">
+                  Copied!
+                </span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3.5 h-3.5" />
+                <span className="text-xs font-serif">
+                  {poem.effectiveShares > 0 ? poem.effectiveShares : "Share"}
+                </span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </motion.article>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /*                                Feed Content                                */
 /* -------------------------------------------------------------------------- */
 
@@ -91,38 +498,40 @@ function FeedContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const searchQuery = searchParams.get("q") || "";
+  const targetPoemId = searchParams.get("id") || "";
 
-  const [poems, setPoems] = useState<Poem[]>([]);
+  const [rawPoems, setRawPoems] = useState<Poem[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
 
-  const fetchPoems = async () => {
-    setLoading(true);
+  const [engagement, setEngagement] = useState<LocalEngagement>(() =>
+    readLocalEngagement()
+  );
+  const [rankingEngagement] = useState<LocalEngagement>(() =>
+    readLocalEngagement()
+  );
 
-    if (!supabase) {
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase().replace(/^#/, "");
-        setPoems(
-          fallbackPoems.filter(
-            (p) =>
-              p.title.toLowerCase().includes(q) ||
-              p.body.toLowerCase().includes(q) ||
-              p.author.toLowerCase().includes(q) ||
-              p.category.toLowerCase().includes(q) ||
-              p.tags?.some((t) => t.toLowerCase().includes(q))
-          )
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const didInitialDeepLinkScroll = useRef(false);
+
+  const fetchFeedPoems = useCallback(
+    async (queryText: string): Promise<Poem[]> => {
+      if (!supabase) {
+        if (!queryText.trim()) return fallbackPoems;
+        const q = queryText.toLowerCase().replace(/^#/, "");
+        return fallbackPoems.filter(
+          (p) =>
+            p.title.toLowerCase().includes(q) ||
+            p.body.toLowerCase().includes(q) ||
+            p.author.toLowerCase().includes(q) ||
+            p.category.toLowerCase().includes(q) ||
+            p.tags?.some((t) => t.toLowerCase().includes(q))
         );
-      } else {
-        setPoems(fallbackPoems);
       }
-      setLoading(false);
-      return;
-    }
 
-    try {
       let queryBuilder = supabase.from("poems").select("*");
-
-      const cleanQuery = searchQuery.trim().toLowerCase().replace(/^#/, "");
+      const cleanQuery = queryText.trim().toLowerCase().replace(/^#/, "");
       if (cleanQuery) {
         const term = `%${cleanQuery}%`;
         queryBuilder = queryBuilder.or(
@@ -130,22 +539,20 @@ function FeedContent() {
         );
       }
 
-      const { data, error } = await queryBuilder.order("created_at", { ascending: false });
+      const { data, error } = await queryBuilder.order("created_at", {
+        ascending: false,
+      });
 
-      let basePoems: any[] = [];
+      let basePoems: Poem[] = [];
       if (error) {
         const fallback = await queryBuilder;
-        if (fallback.error) {
-          console.error("Supabase Error:", fallback.error);
-          basePoems = fallbackPoems;
-        } else {
-          basePoems = fallback.data || [];
-        }
+        basePoems = fallback.error
+          ? fallbackPoems
+          : ((fallback.data as Poem[]) || []);
       } else {
-        basePoems = data || [];
+        basePoems = (data as Poem[]) || [];
       }
 
-      // Fetch relational tags from submission_tags junction table
       const tagsByPoemId: Record<string, string[]> = {};
       try {
         const { data: stData } = await supabase
@@ -153,7 +560,7 @@ function FeedContent() {
           .select("submission_id, tag:tags(name, slug)");
 
         if (stData) {
-          stData.forEach((row: any) => {
+          (stData as SubmissionTagRow[]).forEach((row) => {
             const tagName = row.tag?.name;
             if (row.submission_id && tagName) {
               if (!tagsByPoemId[row.submission_id]) {
@@ -165,63 +572,153 @@ function FeedContent() {
             }
           });
         }
-      } catch (stErr) {
-        console.warn("Could not query submission_tags in feed:", stErr);
+      } catch {
+        // Ignore if submission_tags table unavailable
       }
 
-      // Resolve tags for each poem
-      let resolvedPoems: Poem[] = basePoems.map((p: any) => {
+      let resolved: Poem[] = basePoems.map((p) => {
         let tags: string[] = [];
-        if (Array.isArray(p.tags) && p.tags.length > 0) {
-          tags = p.tags;
-        } else if (typeof p.tags === "string" && p.tags.trim()) {
-          tags = p.tags
+        const rawTags = p.tags as unknown;
+        if (Array.isArray(rawTags) && rawTags.length > 0) {
+          tags = rawTags.map((t) => String(t));
+        } else if (typeof rawTags === "string" && rawTags.trim().length > 0) {
+          tags = rawTags
             .split(",")
-            .map((t: string) => t.trim().replace(/^#/, ""))
+            .map((t) => t.trim().replace(/^#/, ""))
             .filter(Boolean);
         } else if (tagsByPoemId[p.id] && tagsByPoemId[p.id].length > 0) {
           tags = tagsByPoemId[p.id];
         } else {
           const catKey = (p.category || "").toLowerCase().trim();
-          tags = categoryTagsFallback[catKey] || [p.category || "Poetry", "Anthology"];
+          tags = categoryTagsFallback[catKey] || [
+            p.category || "Poetry",
+            "Anthology",
+          ];
         }
 
-        return {
-          ...p,
-          tags,
-        };
+        return { ...p, tags };
       });
 
-      // Filter by tag if user searched with tag or general search
       if (cleanQuery) {
-        resolvedPoems = resolvedPoems.filter((p) => {
-          const inTitle = p.title.toLowerCase().includes(cleanQuery);
-          const inBody = p.body.toLowerCase().includes(cleanQuery);
-          const inAuthor = p.author.toLowerCase().includes(cleanQuery);
-          const inCat = p.category.toLowerCase().includes(cleanQuery);
-          const inTags = p.tags?.some((t) => t.toLowerCase().includes(cleanQuery));
-          return inTitle || inBody || inAuthor || inCat || inTags;
+        resolved = resolved.filter((p) => {
+          return (
+            p.title.toLowerCase().includes(cleanQuery) ||
+            p.body.toLowerCase().includes(cleanQuery) ||
+            p.author.toLowerCase().includes(cleanQuery) ||
+            p.category.toLowerCase().includes(cleanQuery) ||
+            p.tags?.some((t) => t.toLowerCase().includes(cleanQuery))
+          );
         });
       }
 
-      setPoems(resolvedPoems);
-    } catch (err) {
-      console.error("Error fetching poems:", err);
-      setPoems(fallbackPoems);
-    } finally {
-      setLoading(false);
+      return resolved;
+    },
+    []
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadInitial() {
+      setLoading(true);
+      try {
+        const items = await fetchFeedPoems(searchQuery);
+        if (!cancelled) {
+          setRawPoems(items);
+          setExpandedId(null);
+        }
+      } catch (err) {
+        console.error("Error fetching poems:", err);
+        if (!cancelled) setRawPoems(fallbackPoems);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    loadInitial();
+    return () => {
+      cancelled = true;
+    };
+  }, [searchQuery, fetchFeedPoems]);
+
+  const rankedPoems = useMemo(() => {
+    return rankPoemsInternally(rawPoems, rankingEngagement);
+  }, [rawPoems, rankingEngagement]);
+
+  const displayPoems: RankedPoem[] = useMemo(() => {
+    return rankedPoems.map((p) => {
+      const dbLikes = typeof p.likes === "number" ? p.likes : 0;
+      const dbShares = typeof p.shares === "number" ? p.shares : 0;
+      return {
+        ...p,
+        effectiveLikes: Math.max(
+          0,
+          dbLikes + (engagement.likeDeltas[p.id] || 0)
+        ),
+        effectiveShares: Math.max(
+          0,
+          dbShares + (engagement.shareDeltas[p.id] || 0)
+        ),
+        effectiveReads: engagement.readCounts[p.id] || 0,
+      };
+    });
+  }, [rankedPoems, engagement]);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      targetPoemId &&
+      displayPoems.length > 0 &&
+      !didInitialDeepLinkScroll.current
+    ) {
+      const el = cardRefs.current[targetPoemId];
+      if (el) {
+        didInitialDeepLinkScroll.current = true;
+        requestAnimationFrame(() => {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+      }
+    }
+  }, [loading, targetPoemId, displayPoems]);
+
+  const syncEngagementRpc = async (
+    poemId: string,
+    metric: "likes" | "shares",
+    delta: number
+  ) => {
+    if (!supabase) return;
+    try {
+      await supabase.rpc("increment_poem_engagement", {
+        p_poem_id: poemId,
+        p_metric: metric,
+        p_delta: delta,
+      });
+    } catch {
+      // Local engagement persistence works even if RPC migration isn't applied yet
     }
   };
 
-  useEffect(() => {
-    fetchPoems();
-  }, [searchQuery]);
+  const handleLike = (poem: RankedPoem) => {
+    const alreadyLiked = engagement.likedIds.includes(poem.id);
+    const delta = alreadyLiked ? -1 : 1;
 
-  const handleClearSearch = () => {
-    router.push("/feed");
+    const next: LocalEngagement = {
+      ...engagement,
+      likedIds: alreadyLiked
+        ? engagement.likedIds.filter((id) => id !== poem.id)
+        : [...engagement.likedIds, poem.id],
+      likeDeltas: {
+        ...engagement.likeDeltas,
+        [poem.id]: (engagement.likeDeltas[poem.id] || 0) + delta,
+      },
+    };
+
+    setEngagement(next);
+    writeLocalEngagement(next);
+    void syncEngagementRpc(poem.id, "likes", delta);
   };
 
-  const handleShare = async (poem: Poem) => {
+  const handleShare = async (poem: RankedPoem) => {
     const shareUrl = `${window.location.origin}/feed?id=${poem.id}`;
     const shareData = {
       title: poem.title,
@@ -229,9 +726,11 @@ function FeedContent() {
       url: shareUrl,
     };
 
+    let shared = false;
     if (navigator.share) {
       try {
         await navigator.share(shareData);
+        shared = true;
       } catch (err) {
         if ((err as Error).name !== "AbortError") {
           console.error("Error sharing content:", err);
@@ -242,10 +741,73 @@ function FeedContent() {
         await navigator.clipboard.writeText(shareUrl);
         setCopiedId(poem.id);
         setTimeout(() => setCopiedId(null), 2000);
+        shared = true;
       } catch (err) {
         console.error("Failed to copy link:", err);
       }
     }
+
+    if (shared) {
+      const next: LocalEngagement = {
+        ...engagement,
+        sharedIds: engagement.sharedIds.includes(poem.id)
+          ? engagement.sharedIds
+          : [...engagement.sharedIds, poem.id],
+        shareDeltas: {
+          ...engagement.shareDeltas,
+          [poem.id]: (engagement.shareDeltas[poem.id] || 0) + 1,
+        },
+      };
+      setEngagement(next);
+      writeLocalEngagement(next);
+      void syncEngagementRpc(poem.id, "shares", 1);
+    }
+  };
+
+  const handleToggleExpand = (id: string, cardEl: HTMLElement | null) => {
+    const isCollapsing = expandedId === id;
+
+    if (!isCollapsing) {
+      const next: LocalEngagement = {
+        ...engagement,
+        readIds: engagement.readIds.includes(id)
+          ? engagement.readIds
+          : [...engagement.readIds, id],
+        readCounts: {
+          ...engagement.readCounts,
+          [id]: (engagement.readCounts[id] || 0) + 1,
+        },
+      };
+      setEngagement(next);
+      writeLocalEngagement(next);
+      setExpandedId(id);
+      return;
+    }
+
+    // When collapsing ("Read less") after scrolling down, bring this poem card back into comfortable view
+    setExpandedId(null);
+
+    if (cardEl) {
+      requestAnimationFrame(() => {
+        const rect = cardEl.getBoundingClientRect();
+        const topMargin = 88;
+        if (rect.top < topMargin || rect.bottom > window.innerHeight) {
+          const targetScrollY = Math.max(
+            0,
+            window.scrollY + rect.top - topMargin
+          );
+          window.scrollTo({ top: targetScrollY, behavior: "smooth" });
+        }
+      });
+    }
+  };
+
+  const handleClearSearch = () => {
+    router.push("/feed");
+  };
+
+  const handleTagClick = (tag: string) => {
+    router.push(`/feed?q=${encodeURIComponent(tag)}`);
   };
 
   const formatDate = (dateString?: string) => {
@@ -259,153 +821,116 @@ function FeedContent() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 sm:pt-14 pb-16 space-y-12 relative z-10">
+    <div className="space-y-8 lg:space-y-10 relative z-10">
       {/* Header Accent */}
-      <header className="text-center space-y-2">
-        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F2EFE9] border border-[#E5E0D8] text-[11px] font-mono tracking-widest uppercase text-[#8C827A]">
+      <motion.header
+        initial={{ opacity: 0, y: 12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+        className="text-center space-y-1.5 max-w-2xl mx-auto"
+      >
+        <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#F2EFE9] border border-[#E5E0D8] text-[11px] font-mono tracking-widest uppercase text-[#8C827A]">
           Anthology Feed
         </span>
-        <h1 className="text-3xl sm:text-4xl italic text-[#2C2723] font-serif">
+        <h1 className="text-3xl sm:text-4xl lg:text-[42px] italic text-[#2C2723] font-serif tracking-tight">
           Poetic Stream
         </h1>
-        <p className="text-xs sm:text-sm text-[#786F66] italic font-serif">
-          A synchronized river of contemplative thought, verse, and quiet observation.
+        <p className="text-xs sm:text-sm lg:text-[15px] text-[#786F66] italic font-serif">
+          A synchronized river of contemplative thought, verse, and quiet
+          observation.
         </p>
-      </header>
+      </motion.header>
 
       {/* Active Search Banner */}
       {searchQuery && (
-        <div className="flex items-center justify-between px-5 py-3 rounded-2xl bg-[#F4F0E9] border border-[#E4DDD3]">
+        <div className="max-w-2xl lg:max-w-3xl mx-auto flex items-center justify-between px-5 py-3 rounded-2xl bg-[#F4F0E9] border border-[#E4DDD3]">
           <div className="flex items-center gap-2 text-xs sm:text-sm font-serif text-[#2C2723]">
             <Search className="w-4 h-4 text-[#8C827A]" />
             <span>
               Showing results for:{" "}
               <strong className="font-medium italic text-[#1A1816]">
-                "{searchQuery}"
+                &ldquo;{searchQuery}&rdquo;
               </strong>
             </span>
             {!loading && (
               <span className="text-xs text-[#8C827A] font-mono ml-1">
-                ({poems.length} {poems.length === 1 ? "result" : "results"})
+                ({displayPoems.length})
               </span>
             )}
           </div>
           <button
+            type="button"
             onClick={handleClearSearch}
             className="flex items-center gap-1 px-2.5 py-1 text-xs font-serif text-[#786F66] hover:text-[#2C2723] rounded-lg hover:bg-[#EAE4DA] transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
-            <span>Clear search</span>
+            <span>Clear</span>
           </button>
         </div>
       )}
 
-      {/* Feed List */}
-      <div className="flex flex-col gap-10">
-        {loading ? (
-          <div className="p-8 sm:p-12 rounded-3xl bg-[#FAFAFA] border border-[#EAE8E4] animate-pulse flex flex-col items-center gap-6">
-            <div className="h-4 w-28 bg-[#EAE5DC] rounded" />
-            <div className="h-7 w-3/4 bg-[#EAE5DC] rounded" />
-            <div className="w-full h-24 bg-[#F6F4EF] rounded-xl" />
-            <div className="w-full space-y-2 pt-4">
-              <div className="h-3 w-1/3 bg-[#EAE5DC] rounded" />
-              <div className="h-3 w-1/4 bg-[#EAE5DC] rounded" />
-            </div>
-          </div>
-        ) : poems.length === 0 ? (
-          <div className="text-center p-12 rounded-3xl bg-[#FAFAFA] border border-[#EAE8E4] flex flex-col items-center gap-3">
-            <Search className="w-8 h-8 text-[#B0A69A]" />
-            <p className="font-serif text-[#2C2723] text-base sm:text-lg">
-              {searchQuery
-                ? `No matches found for "${searchQuery}"`
-                : "No poems published yet."}
-            </p>
-            {searchQuery && (
-              <button
-                onClick={handleClearSearch}
-                className="mt-2 text-xs font-serif text-[#8C827A] underline underline-offset-4 hover:text-[#2C2723] cursor-pointer"
-              >
-                Clear query to view all posts
-              </button>
-            )}
-          </div>
-        ) : (
-          poems.map((poem) => (
-            <article
-              key={poem.id}
-              className="p-8 sm:p-12 rounded-3xl bg-[#F6F4EB]/90 backdrop-blur-sm border border-[#EAE8E4] shadow-sm flex flex-col items-center text-center gap-6 hover:border-[#DCD7CE] transition-colors"
+      {/* Full-Page Scrollable Stream */}
+      {loading ? (
+        <div className="space-y-6 lg:space-y-8">
+          {[0, 1].map((n) => (
+            <div
+              key={n}
+              className="w-full max-w-2xl lg:max-w-3xl mx-auto h-[340px] p-8 sm:p-10 rounded-[26px] bg-[#FAF8F2] border border-[#E8E3D9] animate-pulse flex flex-col justify-between items-center"
             >
-              {/* Category */}
-              <span className="text-xs sm:text-sm font-serif italic tracking-wide text-[#786F66]">
-                {poem.category || "General"}
-              </span>
-
-              {/* Title */}
-              <h2 className="font-serif text-2xl sm:text-3xl font-medium text-[#2C2723] max-w-2xl">
-                <HighlightText text={poem.title} query={searchQuery} />
-              </h2>
-
-              {/* Article Content / Description */}
-              <div className="w-full max-w-3xl my-2 py-4 space-y-4">
-                <p className="font-serif text-base sm:text-lg text-[#38332E] leading-relaxed whitespace-pre-line italic">
-                  <HighlightText text={poem.body} query={searchQuery} />
-                </p>
-
-                {/* YouTube-style description hashtags */}
-                {poem.tags && poem.tags.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-3 border-t border-[#EAE5DC]/60">
-                    {poem.tags.map((tag) => (
-                      <button
-                        key={tag}
-                        onClick={() => router.push(`/feed?q=${encodeURIComponent(tag)}`)}
-                        className="inline-flex items-center text-xs sm:text-sm font-sans font-medium text-[#8C3A32] hover:text-[#5C241E] hover:underline transition-colors cursor-pointer"
-                        title={`Filter feed by #${tag}`}
-                      >
-                        #{tag}
-                      </button>
-                    ))}
-                  </div>
-                )}
+              <div className="h-4 w-24 bg-[#EAE5DC] rounded" />
+              <div className="h-7 w-2/3 bg-[#EAE5DC] rounded" />
+              <div className="w-full h-28 bg-[#F2EDE3] rounded-xl" />
+              <div className="w-full flex justify-between pt-4 border-t border-[#ECE7DD]">
+                <div className="h-3 w-1/3 bg-[#EAE5DC] rounded" />
+                <div className="h-6 w-20 bg-[#EAE5DC] rounded-full" />
               </div>
-
-              {/* Footer Layout */}
-              <div className="w-full flex flex-col sm:flex-row items-center sm:items-end justify-between gap-4 pt-6 border-t border-[#F0ECE4] text-xs text-[#786F66] font-serif">
-                <div className="flex flex-col items-center sm:items-start gap-1 text-left">
-                  <div className="flex items-center gap-1.5 text-[#2C2723] font-medium">
-                    <User className="w-3.5 h-3.5 text-[#8C827A]" />
-                    <span>Author: {poem.author || "Anonymous"}</span>
-                  </div>
-                  {poem.created_at && (
-                    <div className="flex items-center gap-1.5 text-[#8C827A] text-[11px] font-mono">
-                      <Clock className="w-3 h-3" />
-                      <span>
-                        Last Updated: {formatDate(poem.created_at)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  onClick={() => handleShare(poem)}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full hover:bg-[#F3F0EA] text-[#665E56] transition-colors border border-transparent hover:border-[#E8E4DC] shrink-0 cursor-pointer"
-                >
-                  {copiedId === poem.id ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-green-600" />
-                      <span className="text-xs font-serif text-green-600">Copied!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span className="text-xs font-serif">Share</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </article>
-          ))
-        )}
-      </div>
+            </div>
+          ))}
+        </div>
+      ) : displayPoems.length === 0 ? (
+        <div className="max-w-2xl lg:max-w-3xl mx-auto text-center p-12 rounded-[26px] bg-[#FAF8F2] border border-[#E8E3D9] flex flex-col items-center gap-3">
+          <Search className="w-8 h-8 text-[#B0A69A]" />
+          <p className="font-serif text-[#2C2723] text-base sm:text-lg">
+            {searchQuery
+              ? `No matches found for "${searchQuery}"`
+              : "No poems published yet."}
+          </p>
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={handleClearSearch}
+              className="mt-2 text-xs font-serif text-[#8C827A] underline underline-offset-4 hover:text-[#2C2723] cursor-pointer"
+            >
+              Clear query to view all posts
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-6 sm:space-y-7 lg:space-y-8">
+          {displayPoems.map((poem, index) => (
+            <div
+              key={poem.id}
+              ref={(el) => {
+                cardRefs.current[poem.id] = el;
+              }}
+            >
+              <StreamCard
+                poem={poem}
+                index={index}
+                isExpanded={expandedId === poem.id}
+                isLiked={engagement.likedIds.includes(poem.id)}
+                copiedId={copiedId}
+                searchQuery={searchQuery}
+                onToggleExpand={handleToggleExpand}
+                onLike={handleLike}
+                onShare={handleShare}
+                onTagClick={handleTagClick}
+                formatDate={formatDate}
+              />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -413,13 +938,12 @@ function FeedContent() {
 export default function FeedPage() {
   return (
     <div className="relative min-h-screen">
-      {/* Background Decor */}
       <BackgroundArt />
 
       <Suspense
         fallback={
           <div className="p-12 text-center font-serif text-[#786F66] relative z-10">
-            Loading feed...
+            Loading stream...
           </div>
         }
       >

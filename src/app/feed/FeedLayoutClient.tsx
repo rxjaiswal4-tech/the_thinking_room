@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { Navigation } from "../components/Navigation";
+import {Footer} from "../components/Footer";
 
 export default function FeedLayoutClient({
   children,
@@ -12,7 +13,7 @@ export default function FeedLayoutClient({
   const [isCollapsed, setIsCollapsed] = useState(true);
 
   return (
-    <div className="min-h-screen bg-[#F7F5F1]">
+    <div className="min-h-screen bg-[#F7F5F1] text-[#2C2723] selection:bg-[#8C3A32]/15 selection:text-[#2C2723]">
       {/* Sidebar & Fixed Top Navigation */}
       <Navigation
         onCollapseChange={(collapsed) => setIsCollapsed(collapsed)}
@@ -24,8 +25,10 @@ export default function FeedLayoutClient({
           isCollapsed ? "lg:pl-20" : "lg:pl-72"
         }`}
       >
-        <main className="w-full max-w-[1400px] mx-auto px-6 sm:px-8 lg:px-10 pt-12 pb-16">
+        <main className="w-full max-w-[1120px] mx-auto px-4 sm:px-8 lg:px-12 pt-10 lg:pt-14 pb-24">
+        
           {children}
+           
         </main>
       </div>
     </div>
